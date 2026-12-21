@@ -1,0 +1,448 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bill check</title>
+<meta name="claude:search" content="A browser prototype that reads the text of a pasted bill (electricity, broadband, mobile, car or home insurance, credit card), pulls out the provider, amount, due date and renewal date, and compares it with placeholder market benchmarks to estimate a yearly saving. Runs entirely in the page on sample data. Similar to a bill comparison or switching tool.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+/* Layout: one workbench. Paste a bill on the left, read the verdict on the right, running ledger underneath. */
+:root{
+  --bg:#f3f6f4; --surface:#ffffff; --ink:#14211b; --muted:#566860; --line:#d6dfda;
+  --accent:#0f6b4f; --accent-ink:#ffffff; --good:#1c7a4a; --warn:#9a5a00; --bad:#b3261e;
+  --good-bg:#e4f3ea; --warn-bg:#fbf0dc; --bad-bg:#fbe7e5; --field:#f7faf8;
+  --sans:'IBM Plex Sans',system-ui,-apple-system,'Segoe UI',sans-serif;
+  --mono:'IBM Plex Mono',ui-monospace,'SFMono-Regular',Menlo,monospace;
+}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){
+  color-scheme:dark;
+  --bg:#0e1613; --surface:#16211c; --ink:#e6efe9; --muted:#92a39a; --line:#27362f;
+  --accent:#4cc79a; --accent-ink:#06241a; --good:#5fd39a; --warn:#f0b050; --bad:#ff8a80;
+  --good-bg:#13301f; --warn-bg:#33270f; --bad-bg:#3a1a18; --field:#111b17;
+}}
+:root[data-theme="dark"]{
+  color-scheme:dark;
+  --bg:#0e1613; --surface:#16211c; --ink:#e6efe9; --muted:#92a39a; --line:#27362f;
+  --accent:#4cc79a; --accent-ink:#06241a; --good:#5fd39a; --warn:#f0b050; --bad:#ff8a80;
+  --good-bg:#13301f; --warn-bg:#33270f; --bad-bg:#3a1a18; --field:#111b17;
+}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font-family:var(--sans);font-size:15px;line-height:1.5}
+h1,h2,h3,p{margin:0;text-wrap:balance}
+button,textarea{font:inherit;color:inherit}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+
+<style>
+.page{max-width:1080px;margin:0 auto;padding:28px 16px 48px;display:flex;flex-direction:column;gap:20px}
+.top{display:flex;flex-direction:column;gap:8px}
+.top h1{font-size:28px;line-height:1.15;font-weight:600;letter-spacing:-.01em}
+.top p{color:var(--muted);max-width:68ch}
+.tag{display:inline-block;align-self:flex-start;font-family:var(--mono);font-size:12px;padding:3px 8px;border:1px solid var(--line);border-radius:4px;color:var(--muted);background:var(--surface)}
+</style>
+<div class="page">
+<header class="top">
+  <span class="tag">Prototype · sample data only · nothing leaves your browser</span>
+  <h1>Bill check</h1>
+  <p>Paste the text of a bill. The page reads out who is charging you, how much, and when it is due or renews, then compares the price with a typical market figure to estimate what you could save in a year.</p>
+</header>
+
+<style>
+.bench{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.1fr);gap:20px;align-items:start}
+@media (max-width:820px){.bench{grid-template-columns:minmax(0,1fr)}}
+.card{background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:18px;display:flex;flex-direction:column;gap:14px;min-width:0}
+.card h2{font-size:13px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}
+.chips{display:flex;flex-wrap:wrap;gap:8px}
+.chip{border:1px solid var(--line);background:var(--field);border-radius:999px;padding:6px 12px;cursor:pointer;font-size:14px}
+.chip:hover{border-color:var(--accent)}
+.chip[aria-pressed="true"]{background:var(--accent);color:var(--accent-ink);border-color:var(--accent)}
+textarea{width:100%;min-height:300px;resize:vertical;background:var(--field);border:1px solid var(--line);border-radius:8px;padding:12px;font-family:var(--mono);font-size:13px;line-height:1.55}
+.hint{font-size:13px;color:var(--muted)}
+</style>
+<main class="bench">
+  <section class="card" aria-labelledby="in-h">
+    <h2 id="in-h">1. The bill</h2>
+    <div class="chips" id="samples" role="group" aria-label="Sample bills"></div>
+    <textarea id="bill-text" spellcheck="false" aria-label="Bill text" placeholder="Paste the text of a bill here"></textarea>
+    <p class="hint">In a full version this text would come from the bills and renewal emails in a connected inbox. Here, paste text or pick a sample. The samples use made-up companies.</p>
+  </section>
+
+  <section class="card" aria-labelledby="out-h" aria-live="polite">
+    <h2 id="out-h">2. What it found</h2>
+    <div id="result"></div>
+  </section>
+</main>
+
+<style>
+.ledger-head{display:flex;justify-content:space-between;align-items:baseline;gap:12px;flex-wrap:wrap}
+.ledger-total{font-family:var(--mono);font-size:22px;font-weight:500;font-variant-numeric:tabular-nums}
+.ledger-total small{font-size:13px;color:var(--muted);font-family:var(--sans)}
+.tablewrap{overflow-x:auto}
+table{width:100%;border-collapse:collapse;font-size:14px;min-width:420px}
+th{font-weight:500;color:var(--muted);text-align:left;font-size:12px;letter-spacing:.05em;text-transform:uppercase;padding:6px 8px;border-bottom:1px solid var(--line)}
+td{padding:9px 8px;border-bottom:1px solid var(--line);vertical-align:middle}
+td.num,th.num{text-align:right;font-family:var(--mono);font-variant-numeric:tabular-nums}
+.linkbtn{background:none;border:0;color:var(--muted);cursor:pointer;text-decoration:underline;font-size:13px;padding:2px}
+.linkbtn:hover{color:var(--bad)}
+.empty{color:var(--muted);font-size:14px}
+</style>
+<section class="card" aria-labelledby="led-h">
+  <div class="ledger-head">
+    <h2 id="led-h">3. Bills under review</h2>
+    <div class="ledger-total" id="ledger-total"></div>
+  </div>
+  <div id="ledger"></div>
+</section>
+
+<style>
+.steps{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px;margin:0;padding:0;list-style:none}
+.steps li{border-left:3px solid var(--accent);padding:2px 0 2px 12px}
+.steps b{display:block;font-weight:600}
+.steps span{color:var(--muted);font-size:14px}
+.foot{font-size:13px;color:var(--muted)}
+.foot a{color:var(--accent)}
+</style>
+<section class="card" aria-labelledby="how-h">
+  <h2 id="how-h">How a real version would work</h2>
+  <ol class="steps">
+    <li><b>Read</b><span>With the user's consent, a read-only email connection finds bills, statements and renewal notices.</span></li>
+    <li><b>Extract</b><span>Rules handle the common layouts; a language model handles the messy ones. Every field is shown next to its source line for review.</span></li>
+    <li><b>Compare</b><span>Placeholder benchmarks here would be replaced by live provider and comparison-site data.</span></li>
+    <li><b>Act</b><span>A person approves each switch or renegotiation before anything is sent.</span></li>
+  </ol>
+  <p class="foot">Benchmark prices on this page are illustrative placeholders, not live market data. Prototype by Parashar, built as part of an internship application to Sugar. <a href="https://github.com/BeepCODE17" rel="noopener">github.com/BeepCODE17</a></p>
+</section>
+</div>
+
+<script id="core">
+/* Pure logic. No DOM access, so it can be tested outside the browser. */
+const MONTHS={jan:0,feb:1,mar:2,apr:3,may:4,jun:5,jul:6,aug:7,sep:8,oct:9,nov:10,dec:11};
+const MONTH_NAMES=['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+const DATE_RE='(\\d{1,2}\\s+[A-Za-z]{3,9}\\.?,?\\s+\\d{4}|\\d{4}-\\d{2}-\\d{2})';
+const DUE_LABEL='payment due(?: date)?|due date|due on|due by|pay by|due';
+const RENEW_LABEL='renewal date|renews?(?: on)?|policy (?:ends?|expires?|renews?)|(?:contract|minimum term|fixed term|term|tariff|deal|offer)[a-z ]{0,12}(?:ends?|ended|expires?|expired)|expires?';
+const TOTAL_LABEL='total amount due|amount due|total due|total to pay|please pay|new balance';
+const MONTHLY_LABEL='monthly (?:charge|price|cost|fee)|price per month|total amount due|amount due|total due';
+
+/* Placeholder benchmarks, same currency units as the bill. */
+const BENCH={
+  electricity:{unit:24.5,standing:52},
+  broadband:[[80,24],[200,27],[500,30],[Infinity,35]],
+  mobile:{unlimited:18,tiers:[[10,8],[50,11],[Infinity,14]]},
+  insurance:{car:520,home:190,contents:110},
+  credit:{apr:11.9}
+};
+
+const LABELS={electricity:'Electricity',broadband:'Broadband',mobile:'Mobile plan',insurance:'Insurance',credit:'Credit card',unknown:'Unrecognised bill'};
+const KEYWORDS={
+  electricity:['kwh','electricity','standing charge','unit rate','meter'],
+  broadband:['broadband','mbps','fibre','router','internet'],
+  mobile:['sim','data allowance','minutes','texts','mobile'],
+  insurance:['premium','insured','excess','policy','cover'],
+  credit:['apr','credit card','minimum payment','credit limit','statement balance']
+};
+const KNOWN_PROVIDERS=['Octopus Energy','British Gas','EDF','E.ON Next','Vodafone','EE','O2','Three','Sky','BT','Virgin Media','Plusnet','TalkTalk','Aviva','Admiral','Direct Line','Barclaycard','MBNA','Capital One','Contact Energy','Genesis Energy','Spark','One NZ','2degrees'];
+
+function toDate(s){
+  if(!s) return null;
+  let m=s.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if(m) return new Date(Date.UTC(+m[1],+m[2]-1,+m[3]));
+  m=s.match(/^(\d{1,2})\s+([A-Za-z]{3,9})\.?,?\s+(\d{4})$/);
+  if(!m) return null;
+  const mo=MONTHS[m[2].slice(0,3).toLowerCase()];
+  return mo===undefined?null:new Date(Date.UTC(+m[3],mo,+m[1]));
+}
+function fmtDate(d){return d.getUTCDate()+' '+MONTH_NAMES[d.getUTCMonth()]+' '+d.getUTCFullYear();}
+function todayUTC(now){return Date.UTC(now.getFullYear(),now.getMonth(),now.getDate());}
+function daysFrom(d,now){return Math.round((d.getTime()-todayUTC(now))/86400000);}
+
+function currencyOf(t){return /NZ\$|NZD/.test(t)?'NZ$':/£/.test(t)?'£':/\$/.test(t)?'$':'£';}
+function money(cur,n,dec){
+  const d=dec===undefined?(Math.abs(n-Math.round(n))<0.005?0:2):dec;
+  return cur+n.toLocaleString('en-GB',{minimumFractionDigits:d,maximumFractionDigits:d});
+}
+function num(t,re){const m=t.match(re);return m?parseFloat(m[1].replace(/,/g,'')):null;}
+function moneyAfter(t,label){
+  const re=new RegExp('(?:'+label+')[^\\d\\n£$]{0,30}(?:NZ\\$|[£$])?\\s*([0-9][0-9,]*(?:\\.[0-9]{1,2})?)','i');
+  return num(t,re);
+}
+function findDate(t,label){
+  const m=t.match(new RegExp('(?:'+label+')[^\\n\\d]{0,25}'+DATE_RE,'i'));
+  return m?m[1]:null;
+}
+
+function detectCategory(t){
+  let best='unknown',top=1;
+  for(const k of Object.keys(KEYWORDS)){
+    const score=KEYWORDS[k].filter(w=>new RegExp('\\b'+w+'\\b','i').test(t)).length;
+    if(score>top){top=score;best=k;}
+  }
+  return best;
+}
+function detectProvider(t){
+  const m=t.match(/^(?:provider|supplier|from|insurer|lender|issuer|company)\s*[:\-]\s*(.+)$/im);
+  if(m) return m[1].trim();
+  for(const p of KNOWN_PROVIDERS){
+    if(new RegExp('\\b'+p.replace(/[.]/g,'\\.')+'\\b','i').test(t)) return p;
+  }
+  const first=t.split('\n').map(s=>s.trim()).find(Boolean)||'';
+  return first.length<=40?first:'Unknown provider';
+}
+
+function analyseElectricity(t,c){
+  const kwh=num(t,/([0-9][0-9,]*(?:\.\d+)?)\s*kwh/i);
+  const unit=num(t,/unit rate[^\d\n]{0,25}([0-9.]+)\s*p/i);
+  const stand=num(t,/standing charge[^\d\n]{0,25}([0-9.]+)\s*p/i);
+  const total=moneyAfter(t,TOTAL_LABEL);
+  const B=BENCH.electricity, days=c.periods===4?91:30, flags=[];
+  let cur=null,bench=null;
+  if(kwh!==null){
+    bench=(kwh*B.unit+days*B.standing)/100;
+    cur=total!==null?total:(unit!==null&&stand!==null?(kwh*unit+days*stand)/100:null);
+  }
+  if(unit!==null&&unit>B.unit) flags.push({level:'warn',text:'Unit rate of '+unit+'p/kWh is above the '+B.unit+'p/kWh benchmark.'});
+  if(stand!==null&&stand>B.standing) flags.push({level:'warn',text:'Standing charge of '+stand+'p/day is above the '+B.standing+'p/day benchmark.'});
+  return {amount:total,fields:[
+    ['Bill total',total!==null?money(c.cur,total):null],
+    ['Usage',kwh!==null?kwh+' kWh':null],
+    ['Unit rate',unit!==null?unit+'p/kWh':null],
+    ['Standing charge',stand!==null?stand+'p/day':null]],
+    annualCurrent:cur!==null?cur*c.periods:null,annualBench:bench!==null?bench*c.periods:null,
+    benchNote:'Benchmark: '+B.unit+'p/kWh and '+B.standing+'p/day on the same usage.',flags};
+}
+function analyseBroadband(t,c){
+  const speed=num(t,/(\d+)\s*mbps/i);
+  const price=moneyAfter(t,MONTHLY_LABEL);
+  let bench=null;
+  if(speed!==null){bench=BENCH.broadband.find(r=>speed<=r[0])[1];}
+  const flags=[];
+  return {amount:price,fields:[
+    ['Monthly price',price!==null?money(c.cur,price):null],
+    ['Speed',speed!==null?speed+' Mbps':null]],
+    annualCurrent:price!==null?price*12:null,annualBench:bench!==null?bench*12:null,
+    benchNote:bench!==null?'Benchmark: '+money(c.cur,bench)+'/month for a plan around '+speed+' Mbps.':'',flags};
+}
+function analyseMobile(t,c){
+  const unlimited=/unlimited data/i.test(t);
+  const gb=num(t,/(\d+)\s*gb/i);
+  const price=moneyAfter(t,MONTHLY_LABEL);
+  let bench=null;
+  if(unlimited) bench=BENCH.mobile.unlimited;
+  else if(gb!==null) bench=BENCH.mobile.tiers.find(r=>gb<=r[0])[1];
+  return {amount:price,fields:[
+    ['Monthly price',price!==null?money(c.cur,price):null],
+    ['Data',unlimited?'Unlimited':(gb!==null?gb+' GB':null)]],
+    annualCurrent:price!==null?price*12:null,annualBench:bench!==null?bench*12:null,
+    benchNote:bench!==null?'Benchmark: '+money(c.cur,bench)+'/month for a SIM-only plan with similar data.':'',flags:[]};
+}
+function analyseInsurance(t,c){
+  const kind=/\b(car|motor|vehicle)\b/i.test(t)?'car':/\bbuildings?\b|\bhome\b/i.test(t)?'home':/contents/i.test(t)?'contents':null;
+  const im=t.match(/(\d+)\s*(?:x|×)\s*[£$]?\s*([0-9][0-9,]*(?:\.\d{1,2})?)/i);
+  const instal=im?parseInt(im[1],10)*parseFloat(im[2].replace(/,/g,'')):null;
+  let annual=moneyAfter(t,'annual premium|yearly premium|total premium|premium');
+  if(annual===null&&instal!==null) annual=instal;
+  const bench=kind?BENCH.insurance[kind]:null, flags=[];
+  if(instal!==null&&annual!==null&&instal-annual>0.5)
+    flags.push({level:'warn',text:'Paying monthly costs '+money(c.cur,instal-annual,2)+' more over the year than paying the premium in one go.'});
+  return {amount:annual,fields:[
+    ['Annual premium',annual!==null?money(c.cur,annual,2):null],
+    ['Cover type',kind?kind[0].toUpperCase()+kind.slice(1)+' insurance':null],
+    ['Paid monthly',instal!==null?money(c.cur,instal,2)+' over the year':null]],
+    annualCurrent:annual,annualBench:bench,
+    benchNote:bench!==null?'Benchmark: '+money(c.cur,bench)+' a year for a typical '+kind+' policy.':'',flags};
+}
+function payoff(balance,apr,pay){
+  const r=apr/100/12;
+  if(pay<=balance*r+0.005) return null;
+  let b=balance,months=0,interest=0;
+  while(b>0.005&&months<1200){const i=b*r;interest+=i;b=b+i-pay;months++;if(b<0)b=0;}
+  return {months,interest};
+}
+function analyseCredit(t,c){
+  const am=t.match(/([0-9.]+)\s*%\s*(?:p\.?a\.?\s*)?apr|apr[^\d\n]{0,15}([0-9.]+)\s*%/i);
+  const apr=am?parseFloat(am[1]||am[2]):null;
+  const balance=moneyAfter(t,'statement balance|new balance|balance');
+  const min=moneyAfter(t,'minimum payment|minimum due|min payment');
+  const B=BENCH.credit, flags=[];
+  let cur=null,bench=null;
+  if(apr!==null&&balance!==null){cur=balance*apr/100;bench=balance*B.apr/100;}
+  if(apr!==null&&balance!==null&&min!==null){
+    const p=payoff(balance,apr,min);
+    if(p===null) flags.push({level:'bad',text:'The minimum payment of '+money(c.cur,min,2)+' does not cover the monthly interest, so the balance would never clear.'});
+    else flags.push({level:'bad',text:'Paying only the minimum of '+money(c.cur,min,2)+' would take about '+(p.months/12).toFixed(1)+' years and cost about '+money(c.cur,Math.round(p.interest))+' in interest.'});
+  }
+  return {amount:min,fields:[
+    ['Balance',balance!==null?money(c.cur,balance,2):null],
+    ['Interest rate',apr!==null?apr+'% APR':null],
+    ['Minimum payment',min!==null?money(c.cur,min,2):null]],
+    annualCurrent:cur,annualBench:bench,unitLabel:'interest a year on this balance',
+    benchNote:'Benchmark: a '+B.apr+'% APR consolidation loan on the same balance.',flags};
+}
+function analyseUnknown(t,c){
+  const amt=moneyAfter(t,TOTAL_LABEL+'|total|balance');
+  return {amount:amt,fields:[['Amount',amt!==null?money(c.cur,amt,2):null]],annualCurrent:null,annualBench:null,benchNote:'',
+    flags:[{level:'info',text:'Could not tell what kind of bill this is. Try an electricity, broadband, mobile, insurance or credit card bill.'}]};
+}
+const ANALYSERS={electricity:analyseElectricity,broadband:analyseBroadband,mobile:analyseMobile,insurance:analyseInsurance,credit:analyseCredit};
+const DATED=['electricity','broadband','mobile','insurance'];
+
+function analyse(raw,now){
+  const t=String(raw||'').replace(/\r/g,'').trim();
+  if(!t) return {empty:true};
+  const cur=currencyOf(t), category=detectCategory(t), provider=detectProvider(t);
+  const periods=/quarterly|every (?:3|three) months/i.test(t)?4:12;
+  const a=(ANALYSERS[category]||analyseUnknown)(t,{cur,periods});
+  const dueD=toDate(findDate(t,DUE_LABEL)), renD=toDate(findDate(t,RENEW_LABEL));
+  const fields=[['Provider',provider]].concat(a.fields);
+  if(DATED.includes(category)||renD) fields.push([category==='insurance'?'Renews':'Contract or tariff ends',renD?fmtDate(renD):null]);
+  fields.push(['Payment due',dueD?fmtDate(dueD):null]);
+  const flags=a.flags.slice();
+  const pastDeal=renD&&daysFrom(renD,now)<0;
+  if(!pastDeal&&/standard rate|out of contract|rolled (?:on|over)|no longer in (?:your )?contract/i.test(t))
+    flags.push({level:'warn',text:'This looks like an out-of-contract price. Providers often charge more once the minimum term ends.'});
+  if(renD){
+    const n=daysFrom(renD,now);
+    if(n>=0&&n<=60) flags.unshift({level:'good',text:'Renews in '+n+' day'+(n===1?'':'s')+' ('+fmtDate(renD)+'). Switching shortly before renewal usually avoids exit fees.'});
+    else if(n>60) flags.push({level:'info',text:'Renews in '+n+' days ('+fmtDate(renD)+').'});
+    else if(DATED.includes(category)) flags.push({level:'warn',text:'The deal ended '+Math.abs(n)+' days ago ('+fmtDate(renD)+'). You may have rolled onto a higher standard rate, which is often the most expensive way to pay.'});
+  }
+  if(dueD){
+    const n=daysFrom(dueD,now);
+    if(n>=0&&n<=7) flags.push({level:'info',text:'Payment is due in '+n+' day'+(n===1?'':'s')+'.'});
+  }
+  let saving=null,below=false;
+  if(a.annualCurrent!==null&&a.annualBench!==null){
+    const diff=a.annualCurrent-a.annualBench;
+    saving=diff>0?Math.round(diff):0; below=diff<=0;
+  }
+  const found=fields.filter(f=>f[1]!==null).length;
+  return {category,label:LABELS[category],provider,cur,fields,flags,saving,below,
+    annualCurrent:a.annualCurrent,annualBench:a.annualBench,benchNote:a.benchNote,unitLabel:a.unitLabel||'a year',
+    found,total:fields.length};
+}
+
+function sample(kind,now){
+  const d=n=>fmtDate(new Date(Date.UTC(now.getFullYear(),now.getMonth(),now.getDate()+n)));
+  const S={
+    electricity:'Northgate Energy\nMonthly electricity bill\nAccount: NE-20418837\nBilling period: '+d(-30)+' to '+d(-1)+'\nElectricity used: 310 kWh\nUnit rate: 31.2p/kWh\nStanding charge: 61.4p/day\nAmount due: £115.14\nPayment due: '+d(9)+'\nYour fixed tariff ends: '+d(21),
+    broadband:'Brightline Broadband\nFibre 150 Mbps with router included\nMonthly charge: £42.99\nAmount due: £42.99\nPayment due: '+d(6)+'\nYour minimum term ended on: '+d(-40)+'. You are now on our standard rate.',
+    mobile:'Kestrel Mobile\nPlan: SIM only, 100GB data allowance\nUnlimited minutes and texts\nMonthly charge: £28.00\nAmount due: £28.00\nContract ends: '+d(75),
+    insurance:'Harbour Mutual\nCar insurance renewal notice\nPolicy: Comprehensive cover, 1 car\nAnnual premium: £742.00\nPay monthly: 12 x £69.80\nExcess: £250\nRenewal date: '+d(34),
+    credit:'Ardent Card\nCredit card statement\nStatement balance: £3,200.00\nMinimum payment: £96.00\nPurchase rate: 29.9% APR (variable)\nCredit limit: £4,500\nPayment due: '+d(12)
+  };
+  return S[kind];
+}
+const SAMPLE_KINDS=[['electricity','Electricity'],['broadband','Broadband'],['mobile','Mobile'],['insurance','Car insurance'],['credit','Credit card']];
+
+if(typeof module!=='undefined') module.exports={analyse,sample,detectCategory,toDate,fmtDate,payoff};
+</script>
+
+<script id="ui">
+const $=id=>document.getElementById(id);
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const state={review:[],active:null,last:null};
+
+const style=document.createElement('style');
+style.textContent=`
+.verdict{border-radius:8px;padding:14px 16px;display:flex;flex-direction:column;gap:2px}
+.verdict.high{background:var(--good-bg)} .verdict.ok{background:var(--field);border:1px solid var(--line)} .verdict.unk{background:var(--field);border:1px solid var(--line)}
+.verdict .eyebrow{font-size:13px;color:var(--muted)}
+.verdict .big{font-family:var(--mono);font-size:34px;font-weight:500;line-height:1.15;font-variant-numeric:tabular-nums}
+.verdict .big small{font-size:15px;font-family:var(--sans);color:var(--muted);margin-left:4px}
+.verdict.high .big{color:var(--good)}
+.verdict .sub{font-size:14px}
+.bars{display:flex;flex-direction:column;gap:8px;margin-top:14px}
+.barrow{display:grid;grid-template-columns:92px minmax(0,1fr) auto;gap:10px;align-items:center;font-size:13px}
+.barrow .track{height:12px;background:var(--field);border-radius:3px;border:1px solid var(--line);overflow:hidden}
+.barrow .fill{height:100%;background:var(--accent)} .barrow .fill.you{background:var(--bad)}
+.barrow .val{font-family:var(--mono);font-variant-numeric:tabular-nums}
+.note{font-size:13px;color:var(--muted);margin-top:6px}
+dl.fields{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:6px 18px;margin:16px 0 0;font-size:14px}
+dl.fields dt{color:var(--muted)} dl.fields dd{margin:0;font-family:var(--mono);font-size:13px;overflow-wrap:anywhere}
+.miss{color:var(--warn);font-family:var(--sans)}
+.conf{font-size:12px;color:var(--muted);margin-top:8px}
+ul.flags{list-style:none;margin:16px 0 0;padding:0;display:flex;flex-direction:column;gap:8px}
+ul.flags li{display:grid;grid-template-columns:auto minmax(0,1fr);gap:10px;font-size:14px;padding:9px 12px;border-radius:6px;background:var(--field);border:1px solid var(--line)}
+ul.flags .pill{font-size:11px;font-weight:600;letter-spacing:.05em;text-transform:uppercase;padding:2px 7px;border-radius:999px;align-self:start;margin-top:2px;white-space:nowrap}
+.pill.good{background:var(--good-bg);color:var(--good)} .pill.warn{background:var(--warn-bg);color:var(--warn)} .pill.bad{background:var(--bad-bg);color:var(--bad)} .pill.info{background:var(--field);color:var(--muted);border:1px solid var(--line)}
+.addbtn{margin-top:16px;background:var(--accent);color:var(--accent-ink);border:0;border-radius:6px;padding:9px 16px;font-weight:500;cursor:pointer}
+.addbtn:hover{filter:brightness(1.08)} .addbtn[disabled]{opacity:.5;cursor:default}
+.saving-cell{color:var(--good)}
+`;
+document.head.appendChild(style);
+
+function render(r){
+  const out=$('result');
+  state.last=r;
+  if(r.empty){out.innerHTML='<p class="empty">Paste a bill or pick a sample to see what the page can read from it.</p>';return;}
+  const cur=r.cur, fmt=n=>money(cur,n);
+  let verdict;
+  if(r.saving===null) verdict='<div class="verdict unk"><p class="eyebrow">'+esc(r.label)+' · '+esc(r.provider)+'</p><p class="sub">Not enough information to compare this bill with a market price.</p></div>';
+  else if(r.saving>0) verdict='<div class="verdict high"><p class="eyebrow">'+esc(r.label)+' · '+esc(r.provider)+'</p><p class="big">'+fmt(r.saving)+'<small>possible saving a year</small></p><p class="sub">Compared with a typical market figure.</p></div>';
+  else verdict='<div class="verdict ok"><p class="eyebrow">'+esc(r.label)+' · '+esc(r.provider)+'</p><p class="big">No overpayment<small></small></p><p class="sub">This is at or below the benchmark.</p></div>';
+
+  let bars='';
+  if(r.annualCurrent!==null&&r.annualBench!==null){
+    const mx=Math.max(r.annualCurrent,r.annualBench)||1;
+    bars='<div class="bars" role="img" aria-label="Your cost '+fmt(r.annualCurrent)+' against benchmark '+fmt(r.annualBench)+'">'+
+      '<div class="barrow"><span>Your bill</span><span class="track"><span class="fill you" style="display:block;width:'+(r.annualCurrent/mx*100).toFixed(1)+'%"></span></span><span class="val">'+fmt(r.annualCurrent)+'</span></div>'+
+      '<div class="barrow"><span>Benchmark</span><span class="track"><span class="fill" style="display:block;width:'+(r.annualBench/mx*100).toFixed(1)+'%"></span></span><span class="val">'+fmt(r.annualBench)+'</span></div>'+
+      '</div><p class="note">'+esc(r.unitLabel==='a year'?'Cost over a year.':'Cost: '+r.unitLabel+'.')+' '+esc(r.benchNote)+'</p>';
+  }
+  const fields='<dl class="fields">'+r.fields.map(f=>'<dt>'+esc(f[0])+'</dt><dd>'+(f[1]===null?'<span class="miss">Not found</span>':esc(f[1]))+'</dd>').join('')+'</dl>'+
+    '<p class="conf">Read '+r.found+' of '+r.total+' fields.</p>';
+  const tag={good:'Timing',warn:'Check',bad:'Costly',info:'Note'};
+  const flags=r.flags.length?'<ul class="flags">'+r.flags.map(f=>'<li><span class="pill '+f.level+'">'+tag[f.level]+'</span><span>'+esc(f.text)+'</span></li>').join('')+'</ul>':'';
+  const canAdd=r.saving!==null;
+  out.innerHTML=verdict+bars+fields+flags+'<button class="addbtn" id="add"'+(canAdd?'':' disabled')+'>Add to review</button>';
+  if(canAdd) $('add').addEventListener('click',addToReview);
+}
+
+function addToReview(){
+  const r=state.last; if(!r||r.saving===null) return;
+  const item={provider:r.provider,label:r.label,cur:r.cur,saving:r.saving};
+  const i=state.review.findIndex(x=>x.provider===item.provider&&x.label===item.label);
+  if(i>=0) state.review[i]=item; else state.review.push(item);
+  renderLedger();
+}
+function renderLedger(){
+  const box=$('ledger'), tot=$('ledger-total');
+  if(!state.review.length){box.innerHTML='<p class="empty">Nothing added yet. Open each sample and press Add to review to build up a total.</p>';tot.innerHTML='';return;}
+  const sum=state.review.reduce((s,x)=>s+x.saving,0), cur=state.review[0].cur;
+  tot.innerHTML=money(cur,sum)+' <small>possible saving a year</small>';
+  box.innerHTML='<div class="tablewrap"><table><thead><tr><th>Bill</th><th>Type</th><th class="num">Saving a year</th><th></th></tr></thead><tbody>'+
+    state.review.map((x,i)=>'<tr><td>'+esc(x.provider)+'</td><td>'+esc(x.label)+'</td><td class="num saving-cell">'+money(x.cur,x.saving)+'</td><td><button class="linkbtn" data-i="'+i+'" aria-label="Remove '+esc(x.provider)+'">Remove</button></td></tr>').join('')+
+    '</tbody></table></div>';
+  box.querySelectorAll('.linkbtn').forEach(b=>b.addEventListener('click',()=>{state.review.splice(+b.dataset.i,1);renderLedger();}));
+}
+function run(){render(analyse($('bill-text').value,new Date()));}
+function pick(kind){
+  state.active=kind;
+  $('bill-text').value=sample(kind,new Date());
+  paintChips(); run();
+}
+function paintChips(){
+  document.querySelectorAll('#samples .chip').forEach(c=>c.setAttribute('aria-pressed',String(c.dataset.kind===state.active)));
+}
+function start(d){
+  state.review=Array.isArray(d.review)?d.review:[];
+  const box=$('samples');
+  box.innerHTML=SAMPLE_KINDS.map(k=>'<button type="button" class="chip" data-kind="'+k[0]+'" aria-pressed="false">'+k[1]+'</button>').join('');
+  box.querySelectorAll('.chip').forEach(c=>c.addEventListener('click',()=>pick(c.dataset.kind)));
+  $('bill-text').addEventListener('input',()=>{state.active=null;paintChips();run();});
+  if(typeof d.text==='string'){$('bill-text').value=d.text;state.active=d.active||null;paintChips();run();}
+  else pick('electricity');
+  renderLedger();
+  window.claude?.hot?.snapshot(()=>({text:$('bill-text').value,active:state.active,review:state.review}));
+}
+window.claude?.hot?.ready?window.claude.hot.ready(start):start(window.claude?.hot?.data??{});
+</script>
+</body>
+</html>
